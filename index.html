@@ -94,9 +94,11 @@ const BOLT = 1.1, RELOAD = 2.2;     // seconds
 const ZOOM = 5;                     // scope magnification
 const SCOPE_TIME = .28;             // seconds from pressing Aim to a full scope
 const HIP_SPREAD = .035, MOVE_SPREAD = .06, SCOPE_MOVE_SPREAD = .003; // radians
-const WALK = 4.6, WALK_SCOPED = 2;  // metres per second
+const WALK = 4.6, WALK_SCOPED = 2;  // your base speeds, metres per second
+const ENEMY_WALK = 1.8, ENEMY_RUN = 3.3; // enemy base speeds: calm, and with you in view
+const FORWARD = 1.5;                // walking or sliding straight forward is this many times the base speed; sideways and backwards are 1x
 const LEAP = 5.2;                   // your jump strength: high enough for low walls and crates
-const DASH = 8.5, DASH_TIME = .8, DASH_REST = .4; // your slide: top speed, seconds, pause before the next
+const DASH = 8.5, DASH_TIME = .8, DASH_REST = .4; // your slide: base top speed (FORWARD applies too), seconds, pause before the next
 const DUCK = .85;                   // metres your view drops while sliding
 const LOOK = .0055;                 // radians per pixel dragged
 const DAMAGE = 20;                  // taken per enemy hit
@@ -263,23 +265,27 @@ function boot() {
   }
 
   const enemies = [];
-  // Body shapes: drop, lean, left hip, right hip, left knee, right knee, arms
+  // Body shapes: drop, lean, left hip, right hip, left knee, right knee, arms, and how far the legs turn away from the chest
   const JUMP = [0, .18, .12, -1.38, 1.6, 1.3, .35], SLIDE = [-.64, -.42, -1.4, -1.42, .14, 2.5, .4], AIM = [0, 0, -.14, .14, .06, .06, 0], FLAT = [0, 0, 0, 0, 0, 0, .55];
   const SLIDE_TIME = .95, JUMP_SPEED = 4.4, GRAVITY = 12;
   function pose(e, to, k) {
-    const n = e.now; to.forEach((v, i) => { n[i] += (v - n[i]) * Math.min(1, k); });
-    e.body.position.y = n[0] + e.air; e.trunk.rotation.x = n[1]; e.legs[0].rotation.x = n[2]; e.legs[1].rotation.x = n[3]; e.knees[0].rotation.x = n[4]; e.knees[1].rotation.x = n[5]; e.arms.rotation.x = n[6];
+    const n = e.now; n.forEach((v, i) => { n[i] += ((to[i] ?? 0) - v) * Math.min(1, k); });
+    e.body.position.y = n[0] + e.air; e.trunk.rotation.x = n[1]; e.legs[0].rotation.x = n[2]; e.legs[1].rotation.x = n[3]; e.knees[0].rotation.x = n[4]; e.knees[1].rotation.x = n[5]; e.arms.rotation.x = n[6]; e.body.rotation.y = n[7]; e.trunk.rotation.y = -n[7];
   }
   function act(e, kind) { e.act = { kind, t: 0, dust: 0 }; e.aiming = false; if (kind === 'jump') e.vy = JUMP_SPEED; }
-  function advance(e, speed, dt) { // walk, run, leap or slide the way the enemy faces; returns the share of the distance covered
-    const p = e.g.position, x = p.x, z = p.z, s = speed * dt, a = e.g.rotation.y; p.x += Math.sin(a) * s; p.z += Math.cos(a) * s; pushOut(p, .4); return Math.hypot(p.x - x, p.z - z) / s;
+  function advance(e, speed, dt, off = 0) { // walk, run, leap or slide the way the enemy faces, or "off" radians away from it; returns the share of the distance covered
+    const p = e.g.position, x = p.x, z = p.z, s = speed * dt, a = e.g.rotation.y + off; p.x += Math.sin(a) * s; p.z += Math.cos(a) * s; pushOut(p, .4); return Math.hypot(p.x - x, p.z - z) / s;
   }
   function spawn(e) {
     let p; for (let i = 0; i < 60; i++) { p = freeSpot(); const d = p.distanceTo(me.pos); if (d > 22 && (d > 45 || !clearLine(new V(p.x, 1.6, p.z), eye()))) break; }
     e.g.position.copy(p); e.g.rotation.set(0, rnd(0, 6.28), 0); e.lights.visible = true;
-    Object.assign(e, { dead: 0, goal: null, see: false, seeIn: rnd(0, .3), rest: rnd(2, 4), aiming: false, aim: 2, step: 0, act: null, air: 0, vy: 0, next: rnd(2, 6), now: [0, 0, 0, 0, 0, 0, .55] }); e.blob.visible = true; pose(e, e.now, 1);
+    Object.assign(e, { dead: 0, goal: null, see: false, seeIn: rnd(0, .3), rest: rnd(2, 4), aiming: false, aim: 2, step: 0, act: null, air: 0, vy: 0, next: rnd(2, 6), side: 0, sideFor: 0, sway: rnd(.5, 2), now: [0, 0, 0, 0, 0, 0, .55, 0] }); e.blob.visible = true; pose(e, e.now, 1);
   }
   function turn(e, x, z, dt) { let d = Math.atan2(x - e.g.position.x, z - e.g.position.z) - e.g.rotation.y; d = Math.atan2(Math.sin(d), Math.cos(d)); e.g.rotation.y += clamp(d, -5 * dt, 5 * dt); return Math.abs(d); }
+  function sidestep(e) { // step left or right while facing you, if there is room
+    const p = e.g.position, face = Math.atan2(me.pos.x - p.x, me.pos.z - p.z), d = Math.random() < .5 ? 1 : -1;
+    e.side = [d, -d].find(s => { const a = face + s * Math.PI / 2; return clearLine(new V(p.x, .6, p.z), new V(p.x + Math.sin(a) * 2.5, .6, p.z + Math.cos(a) * 2.5)); }) || 0; e.sideFor = rnd(.7, 1.6); e.sway = rnd(1.5, 3.5);
+  }
   function think(e, dt) {
     const p = e.g.position;
     if (e.dead) {
@@ -289,27 +295,30 @@ function boot() {
     if ((e.seeIn -= dt) <= 0) { e.seeIn = .25; e.see = clearLine(new V(p.x, 1.6, p.z), eye()); }
     e.rest -= dt;
     if (e.act) {
-      const a = e.act, slide = a.kind === 'slide'; a.t += dt; advance(e, slide ? 6.5 - 4.5 * a.t / SLIDE_TIME : 4.6, dt);
+      const a = e.act, slide = a.kind === 'slide'; a.t += dt; advance(e, slide ? (6.5 - 4.5 * a.t / SLIDE_TIME) * FORWARD : 4.6, dt);
       if (slide) { if ((a.dust -= dt) <= 0) { a.dust = .12; puff(new V(p.x, .08, p.z), 0xb9c0ae, .06); } if (a.t > SLIDE_TIME) e.act = null; }
       else { e.vy -= GRAVITY * dt; e.air += e.vy * dt; if (e.air <= 0) { e.air = 0; e.act = null; } }
       pose(e, slide ? SLIDE : JUMP, dt * 14); if (!e.act) { e.goal = null; e.next = e.see ? rnd(1.5, 3.5) : rnd(5, 9); } return;
     }
     if (e.see && e.rest <= 0 && (e.aiming || enemies.filter(o => o.aiming).length < 2)) { // only two may aim at once
-      if (!e.aiming) { e.aiming = true; e.aim = rnd(1.5, 2.4); }
+      if (!e.aiming) { e.aiming = true; e.aim = rnd(1.5, 2.4); e.side = 0; }
       turn(e, me.pos.x, me.pos.z, dt);
-      if ((e.aim -= dt) <= 0) { enemyFire(e); e.aiming = false; e.rest = rnd(2.5, 5.5); }
+      if ((e.aim -= dt) <= 0) { enemyFire(e); e.aiming = false; e.rest = rnd(2.5, 5.5); sidestep(e); }
     } else {
       e.aiming = false;
-      if (!e.goal) for (let i = 0; i < 12; i++) { const s = freeSpot(), d = s.distanceTo(p); if (d > 5 && d < 32 && clearLine(new V(p.x, .6, p.z), new V(s.x, .6, s.z))) { e.goal = s; break; } }
-      if (e.goal && turn(e, e.goal.x, e.goal.z, dt) < .5) {
-        const speed = e.see ? 3.3 : 1.8, a = e.g.rotation.y; e.step += speed * dt * 3.4; // run when the player is in view
+      if (e.side) {
+        if (!e.see) e.side = 0;
+        else if (turn(e, me.pos.x, me.pos.z, dt) < .5) { e.step += ENEMY_RUN * dt * 3; if (advance(e, ENEMY_RUN, dt, e.side * Math.PI / 2) < .4 || (e.sideFor -= dt) <= 0) e.side = 0; }
+      } else if (!e.goal) for (let i = 0; i < 12; i++) { const s = freeSpot(), d = s.distanceTo(p); if (d > 5 && d < 32 && clearLine(new V(p.x, .6, p.z), new V(s.x, .6, s.z))) { e.goal = s; break; } }
+      if (!e.side && e.goal && turn(e, e.goal.x, e.goal.z, dt) < .5) {
+        const speed = (e.see ? ENEMY_RUN : ENEMY_WALK) * FORWARD, a = e.g.rotation.y; e.step += speed * dt * (e.see ? 2.6 : 3.4); // run, with longer strides, when the player is in view
         if (advance(e, speed, dt) < .4 || p.distanceTo(e.goal) < .6) e.goal = null;
-        if (e.see) e.next = Math.min(e.next, 2);
-        if ((e.next -= dt) <= 0) { e.next = .5; if (clearLine(new V(p.x, .6, p.z), new V(p.x + Math.sin(a) * 4.8, .6, p.z + Math.cos(a) * 4.8))) act(e, Math.random() < .5 ? 'jump' : 'slide'); }
+        if (e.see) { e.next = Math.min(e.next, 2); if ((e.sway -= dt) <= 0) sidestep(e); }
+        if (!e.side && (e.next -= dt) <= 0) { e.next = .5; const [kind, room] = Math.random() < .5 ? ['jump', 4.8] : ['slide', 6.8]; if (clearLine(new V(p.x, .6, p.z), new V(p.x + Math.sin(a) * room, .6, p.z + Math.cos(a) * room))) act(e, kind); }
       }
     }
     const s = Math.sin(e.step), c = Math.cos(e.step), w = e.see ? .75 : .5;
-    pose(e, e.aiming ? AIM : [0, e.see ? .16 : .03, s * w, -s * w, .08 + Math.max(0, -c) * w * 1.4, .08 + Math.max(0, c) * w * 1.4, .55], dt * 14);
+    pose(e, e.aiming ? AIM : [0, e.see ? .16 : .03, s * w, -s * w, .08 + Math.max(0, -c) * w * 1.4, .08 + Math.max(0, c) * w * 1.4, .55, e.side * 1.1], dt * 14);
   }
   function enemyFire(e) {
     const from = e.arms.localToWorld(new V(-.09, 0, 1.25)), to = eye(), dist = from.distanceTo(to);
@@ -353,7 +362,7 @@ function boot() {
   const clack = wait => bang(.25, 1500, .06, wait);
 
   // ---------- Player ----------
-  const me = { pos: new V(4, 0, 31), yaw: 0, pitch: 0, hp: 100, ammo: MAG, kills: 0, cool: 0, load: 0, ads: false, zoom: 0, kick: 0, hurtAt: 9, moving: false, bob: 0, held: false, clacks: [], vel: new V(), vy: 0, grounded: true, dash: 0, dashWait: 0, duck: 0 };
+  const me = { pos: new V(4, 0, 31), yaw: 0, pitch: 0, hp: 100, ammo: MAG, kills: 0, cool: 0, load: 0, ads: false, zoom: 0, kick: 0, hurtAt: 9, moving: false, bob: 0, held: false, clacks: [], vel: new V(), vy: 0, grounded: true, dash: 0, dashWait: 0, rush: 0, duck: 0 };
   let playing = false, best = 0; try { best = +localStorage.getItem('two-red-lights-best') || 0; } catch {}
   const eye = () => new V(me.pos.x, me.pos.y + EYE - DUCK * me.duck, me.pos.z);
   const spread = () => me.zoom >= 1 ? (me.moving ? SCOPE_MOVE_SPREAD : 0) : (me.moving ? MOVE_SPREAD : HIP_SPREAD);
@@ -381,12 +390,13 @@ function boot() {
   function aim() { me.held = true; if (me.load > 0) { me.load = 0; me.clacks = []; } }     // pressing Aim cancels a reload
   function steer() { // where the stick or the keys point, in the world
     let x = stick.x + (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), y = stick.y + (keys.KeyS ? 1 : 0) - (keys.KeyW ? 1 : 0); const l = Math.hypot(x, y), s = Math.sin(me.yaw), c = Math.cos(me.yaw);
-    if (l > 1) { x /= l; y /= l; } return { x: x * c + y * s, z: y * c - x * s, l };
+    const pace = y < 0 ? 1 + (FORWARD - 1) * (y / l) ** 2 : 1;             // full bonus straight ahead, fading to none straight sideways
+    if (l > 1) { x /= l; y /= l; } return { x: x * c + y * s, z: y * c - x * s, l, pace };
   }
   function jump() { if (!playing || !me.grounded) return; me.vy = LEAP; me.grounded = false; me.dash = 0; bang(.14, 420, .14); }
   function dash() { // slide the way you are moving, or forward if standing still
     if (!playing || !me.grounded || me.dashWait > 0) return;
-    const d = steer(); if (d.l > .12) me.vel.set(d.x, 0, d.z); else me.vel.set(-Math.sin(me.yaw), 0, -Math.cos(me.yaw));
+    const d = steer(); me.rush = DASH * (d.l > .12 ? d.pace : FORWARD); if (d.l > .12) me.vel.set(d.x, 0, d.z); else me.vel.set(-Math.sin(me.yaw), 0, -Math.cos(me.yaw));
     me.dash = DASH_TIME; me.dashWait = DASH_TIME + DASH_REST; bang(.22, 380, .6);
   }
 
@@ -429,16 +439,17 @@ function boot() {
   // ---------- Game loop ----------
   const baseFov = () => innerWidth > innerHeight ? 60 : 76;
   function step(dt) {
+    if (dt > .026) { step(dt / 2); step(dt / 2); return; }                 // slow phones: short steps, so a fast slide can't pass through a thin wall
     for (let i = fx.length; i--;) { const f = fx[i]; f.t -= dt; f.m.material.opacity = Math.max(0, f.t / f.life); if (f.grow) f.m.scale.addScalar(f.grow * dt); if (f.t <= 0) { scene.remove(f.m); f.m.geometry.dispose(); f.m.material.dispose(); fx.splice(i, 1); } }
     if (!playing) return;
     const to = steer(), walking = to.l > .12; me.ads = me.held && !(me.load > 0); me.dashWait -= dt;
-    if (me.dash > 0) { me.dash -= dt; me.vel.setLength(DASH * (.35 + .65 * Math.max(0, me.dash) / DASH_TIME)); }
-    else { const v = me.ads ? WALK_SCOPED : WALK, k = 1 - Math.exp(-dt * (me.grounded ? 16 : 2.5)); me.vel.x += (to.x * v - me.vel.x) * k; me.vel.z += (to.z * v - me.vel.z) * k; } // keeps its speed in the air
+    if (me.dash > 0) { me.dash -= dt; me.vel.setLength(me.rush * (.35 + .65 * Math.max(0, me.dash) / DASH_TIME)); }
+    else { const v = (me.ads ? WALK_SCOPED : WALK) * to.pace, k = 1 - Math.exp(-dt * (me.grounded ? 16 : 2.5)); me.vel.x += (to.x * v - me.vel.x) * k; me.vel.z += (to.z * v - me.vel.z) * k; } // keeps its speed in the air
     me.pos.x += me.vel.x * dt; me.pos.z += me.vel.z * dt; pushOut(me.pos, .45, me.pos.y);
     const floor = floorAt(me.pos, .44); if (!me.grounded || me.pos.y > floor) { me.grounded = false; me.vy -= GRAVITY * dt; me.pos.y += me.vy * dt; }
     if (me.vy <= 0 && me.pos.y <= floor) { if (!me.grounded) bang(.12, 300, .12); me.pos.y = floor; me.vy = 0; me.grounded = true; }
     me.duck += ((me.dash > 0 ? 1 : 0) - me.duck) * (1 - Math.exp(-dt * 14));
-    me.moving = walking || me.dash > 0 || !me.grounded; if (walking && me.grounded && me.dash <= 0) me.bob += me.vel.length() * dt * 1.9;
+    me.moving = walking || me.dash > 0 || !me.grounded; if (walking && me.grounded && me.dash <= 0) me.bob += me.vel.length() / to.pace * dt * 1.9; // forward means longer steps, not quicker ones
     me.zoom = clamp(me.zoom + (me.ads ? dt : -dt) / SCOPE_TIME, 0, 1); me.kick *= Math.exp(-dt * 7);
     if (me.cool > 0 && (me.cool -= dt) <= 0 && !me.ammo) reload();
     if (!me.ammo && me.cool <= 0 && !me.held) reload();                    // empty after a cancelled reload: start again once Aim is released

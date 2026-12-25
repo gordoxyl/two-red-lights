@@ -18,6 +18,8 @@ The whole game is one file, `index.html`. There is nothing to install or build.
 
 Pressing Aim during a reload cancels it.
 
+Walking straight forward is 1.5 times the base speed. Straight sideways and backwards are the base speed, and diagonals are in between. Slides follow the same rule and are quicker than walking in every direction. Enemies follow it too.
+
 ## Run it on your computer
 
 Open `index.html` in a browser. You need to be online, because the page loads [Three.js](https://threejs.org) 0.150.1 from cdnjs and one font from Google Fonts.
