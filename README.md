@@ -1,0 +1,27 @@
+# Two red lights
+
+A simple first person sniper game for the browser, made for Android phones. Enemies are human soldiers with a red light on each shoulder.
+
+The whole game is one file, `index.html`. There is nothing to install or build.
+
+## Controls
+
+| Action | Phone | Computer |
+|---|---|---|
+| Move | Left thumb | W A S D |
+| Look | Drag right thumb | Drag the mouse |
+| Fire | Fire | F |
+| Scope | Hold Aim | Hold E |
+| Jump | Jump | Space |
+| Slide | Slide | C |
+| Reload | Reload | R |
+
+Pressing Aim during a reload cancels it.
+
+## Run it on your computer
+
+Open `index.html` in a browser. You need to be online, because the page loads [Three.js](https://threejs.org) 0.150.1 from cdnjs and one font from Google Fonts.
+
+## Change the game
+
+The settings are at the top of the script in `index.html`: number of enemies, magazine size, reload time, scope zoom and speed, walking speed, jump strength, slide speed and damage.
