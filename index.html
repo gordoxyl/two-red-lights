@@ -87,7 +87,6 @@ const $ = id => document.getElementById(id);
 
 // ---------- Settings: change these to tune the game ----------
 const LIGHTS_PER_SHOULDER = 1;      // one on each side, two per enemy
-const GLOW_NEAR = 10, GLOW_FAR = 30; // metres over which the shoulder glow tightens into a small ball
 const ENEMIES = 5;                  // alive at the same time
 const MAG = 5;                      // rounds per magazine
 const BOLT = 1.1, RELOAD = 2.2;     // seconds
@@ -196,17 +195,13 @@ function boot() {
     for (const [c, n] of [['#2a2321', 24], ['#8f4122', 20], ['#1f1b1a', 18], ['#b8562a', 7], ['#5d4a3e', 8]]) for (let i = 0; i < n; i++) { g.fillStyle = c; g.beginPath(); g.ellipse(rnd(0, 128), rnd(0, 128), rnd(4, 13), rnd(3, 8), rnd(-.6, .6), 0, 7); g.fill(); }
   });
   const SHIRT = lambert(0x59645a), CAMO = lambert(0xffffff, camo), VEST = lambert(0x4b4a35), POUCH = lambert(0x5b553b), PACK = lambert(0x74502f), TRIM = lambert(0x66762f), SKIN = lambert(0x9a7053), GEAR = lambert(0x1b1f20), GOGGLES = new THREE.MeshLambertMaterial({ color: 0xe06a1c, emissive: 0x6b2a05 });
-  const LIT = new THREE.MeshBasicMaterial({ color: 0xff3a2c, fog: false });
-  const GLOW = new THREE.SpriteMaterial({ fog: false, depthWrite: false, blending: THREE.AdditiveBlending, map: canvasTex(64, 64, g => {
-    const s = g.createRadialGradient(32, 32, 0, 32, 32, 32); s.addColorStop(0, 'rgba(255,190,170,1)'); s.addColorStop(.16, 'rgba(255,40,24,.95)'); s.addColorStop(.45, 'rgba(255,20,10,.3)'); s.addColorStop(1, 'rgba(255,0,0,0)');
-    g.fillStyle = s; g.fillRect(0, 0, 64, 64); }) });
-  // Thin sideways flare through each light
-  const FLARE = GLOW.clone(); FLARE.map = canvasTex(128, 16, g => {
-    for (let y = 0; y < 16; y++) { const v = Math.max(0, 1 - Math.abs(y - 7.5) / 6) ** 2, s = g.createLinearGradient(0, 0, 128, 0); s.addColorStop(0, 'rgba(255,40,24,0)'); s.addColorStop(.5, `rgba(255,70,50,${v})`); s.addColorStop(1, 'rgba(255,40,24,0)'); g.fillStyle = s; g.fillRect(0, y, 128, 1); } });
-  // Solid red ball with a white-hot centre: the part that still reads at long range
-  const BALL = new THREE.SpriteMaterial({ fog: false, depthWrite: false, map: canvasTex(64, 64, g => {
-    const s = g.createRadialGradient(32, 32, 0, 32, 32, 32); s.addColorStop(0, '#fff'); s.addColorStop(.14, '#ffe3de'); s.addColorStop(.32, '#ff5a4e'); s.addColorStop(.5, '#ff2320'); s.addColorStop(.76, 'rgba(255,24,20,.85)'); s.addColorStop(1, 'rgba(255,24,20,0)');
-    g.fillStyle = s; g.fillRect(0, 0, 64, 64); }) });
+  // Shoulder lights: a small soft red glow with a tiny pale spark in the middle
+  const LIT = new THREE.MeshBasicMaterial({ color: 0xc8302b, fog: false });
+  const soft = (...stops) => canvasTex(64, 64, g => { const s = g.createRadialGradient(32, 32, 0, 32, 32, 32); for (const [at, c] of stops) s.addColorStop(at, c); g.fillStyle = s; g.fillRect(0, 0, 64, 64); });
+  const GLOW = new THREE.SpriteMaterial({ fog: false, depthWrite: false, blending: THREE.AdditiveBlending, map: soft([0, 'rgba(255,40,30,.5)'], [.3, 'rgba(255,32,24,.3)'], [.65, 'rgba(255,24,18,.09)'], [1, 'rgba(255,20,14,0)']) }); // faint red on whatever is behind
+  const BALL = new THREE.SpriteMaterial({ fog: false, depthWrite: false, map: soft([0, 'rgba(255,120,116,1)'], [.14, 'rgba(250,72,68,1)'], [.34, 'rgba(226,40,38,.92)'], [.56, 'rgba(204,30,28,.55)'], [.78, 'rgba(190,24,22,.18)'], [1, 'rgba(180,20,18,0)']) }); // the light itself, fading at the edge
+  const SPARK = new THREE.SpriteMaterial({ fog: false, depthWrite: false, map: canvasTex(64, 64, g => {
+    for (const [rx, ry, a] of [[31, 9, 1], [7, 16, .7]]) { g.save(); g.translate(32, 32); g.scale(rx, ry); const s = g.createRadialGradient(0, 0, 0, 0, 0, 1); s.addColorStop(0, `rgba(255,216,214,${a})`); s.addColorStop(.25, `rgba(255,202,200,${a * .9})`); s.addColorStop(.55, `rgba(255,150,146,${a * .45})`); s.addColorStop(1, 'rgba(255,120,116,0)'); g.fillStyle = s; g.fillRect(-1, -1, 2, 2); g.restore(); } }) });
   const HIDDEN = new THREE.MeshBasicMaterial({ visible: false });
   const BLOB = new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .35, depthWrite: false });
   const up = new V(0, 1, 0);
@@ -349,9 +344,9 @@ function boot() {
     const lights = new THREE.Group(), glows = []; g.add(lights);
     for (const s of [-1, 1]) for (let i = 0; i < LIGHTS_PER_SHOULDER; i++) { // on the outside of each upper arm
       const x = s * .355, y = 1.4 - i * .1;
-      add(lights, box(.03, .09, .09), GEAR, s * .335, y, 0); add(lights, new THREE.SphereGeometry(.035, 10, 8), LIT, x, y, 0);
-      const at = new V(x + s * .02, y, 0), [haze, flare, ball] = [GLOW, FLARE, BALL].map(m => new THREE.Sprite(m)); ball.renderOrder = -1;
-      lights.add(haze, flare, ball); glows.push({ at, haze, flare, ball });
+      add(lights, box(.03, .09, .09), GEAR, s * .335, y, 0); add(lights, new THREE.SphereGeometry(.022, 10, 8), LIT, x, y, 0);
+      const at = new V(x + s * .02, y, 0), [haze, ball, spark] = [GLOW, BALL, SPARK].map((m, n) => { const p = new THREE.Sprite(m); p.renderOrder = n; return p; });
+      lights.add(haze, ball, spark); glows.push({ at, haze, ball, spark });
     }
     const blob = add(root, new THREE.CircleGeometry(.42, 16), BLOB, 0, .02); blob.rotation.x = -Math.PI / 2;
     // Slightly generous hit areas, because thumbs are not mice. They follow the pose. Second one is the head.
@@ -563,13 +558,13 @@ function boot() {
     if (poser.g.visible) { // start screen: one soldier up close
       const wide = w > h; cam.position.set(4, 1.5, 32); cam.rotation.set(wide ? -.02 : -.2, 0, 0); cam.fov = wide ? 42 : 60; poser.g.position.set(wide ? 4.75 : 4, 0, 29.4); poser.g.rotation.y = -.35 + Math.sin(performance.now() / 1800) * .06;
     } else { cam.position.copy(eye()); cam.position.y += Math.sin(me.bob * 2) * .025; cam.rotation.set(me.pitch + me.kick * (scoped ? .02 : .05), me.yaw, .05 * me.duck); cam.fov = baseFov() / (1 + (ZOOM - 1) * me.zoom ** 2); }
-    // Close up: soft haze and a streak. From about 30 m: only a small solid ball, which never shrinks below a readable size.
+    // Close up: a soft glow with a spark. Further away it never shrinks below a readable size.
     const view = Math.tan(cam.fov * Math.PI / 360) * .0256;
     for (const e of [...enemies, poser]) {
-      const d = e.g.position.distanceTo(cam.position), far = THREE.MathUtils.smoothstep(d, GLOW_NEAR, GLOW_FAR), eyeAt = e.lights.worldToLocal(cam.position.clone());
-      for (const { at, haze, flare, ball } of e.glows) {
-        haze.scale.setScalar(.5 - .24 * far); flare.scale.set(.85 * (1 - far) + .001, .07, 1); ball.scale.setScalar(clamp(d * view, .12 + .12 * far, .5));
-        const p = eyeAt.clone().sub(at).setLength(.12).add(at); haze.position.copy(p); flare.position.copy(p); ball.position.copy(p); // sit just in front of the arm
+      const d = e.g.position.distanceTo(cam.position), eyeAt = e.lights.worldToLocal(cam.position.clone());
+      for (const { at, haze, ball, spark } of e.glows) {
+        const size = clamp(d * view * 1.35, .17, .5); ball.scale.setScalar(size); haze.scale.setScalar(Math.max(.3, size * 1.5)); spark.scale.setScalar(Math.max(.12, size * .55));
+        const p = eyeAt.clone().sub(at).setLength(.12).add(at); for (const q of [haze, ball, spark]) q.position.copy(p); // sit just in front of the arm
       }
     }
     cam.updateProjectionMatrix(); renderer.clear(); renderer.render(scene, cam);
