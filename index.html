@@ -216,37 +216,134 @@ function boot() {
     if (mat === CAMO) { const uv = geo.attributes.uv, o = Math.random(); for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + o, geo.attributes.position.getY(i) * 1.8 + o); } // keep camo unstretched
     const m = add(parent, geo, mat); m.position.copy(A.add(B).multiplyScalar(.5)); m.quaternion.setFromUnitVectors(up, d.normalize()); return m;
   }
-  function merge(group) { // join parts that share a material, so a phone draws far fewer objects
+  const PAINT = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), GLOSS = new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0x2c343c, shininess: 22 });
+  const gloss = color => new THREE.MeshPhongMaterial({ color }); // only a colour: merge() paints it onto GLOSS
+  function merge(group) { // join parts and paint plain colours onto them, so a phone draws far fewer objects
     const by = new Map();
-    for (const m of [...group.children]) if (m.isMesh && ![HIDDEN, BLOB, LIT].includes(m.material)) { m.updateMatrix(); by.set(m.material, [...by.get(m.material) || [], m.geometry.toNonIndexed().applyMatrix4(m.matrix)]); group.remove(m); }
-    for (const [mat, list] of by) { const geo = new THREE.BufferGeometry(); for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2]]) geo.setAttribute(k, new THREE.Float32BufferAttribute(list.flatMap(p => [...p.attributes[k].array]), n)); add(group, geo, mat); }
+    for (const m of [...group.children]) if (m.isMesh && ![HIDDEN, BLOB, LIT].includes(m.material)) {
+      const mat = m.material, to = mat.isMeshPhongMaterial ? GLOSS : mat.map || mat.emissive.getHex() ? mat : PAINT; m.updateMatrix();
+      const geo = m.geometry.toNonIndexed().applyMatrix4(m.matrix), { r, g, b } = mat.color; if (to !== mat) geo.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: geo.attributes.position.count }, () => [r, g, b]).flat(), 3));
+      by.set(to, [...by.get(to) || [], geo]); group.remove(m);
+    }
+    for (const [mat, list] of by) { const geo = new THREE.BufferGeometry(); for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 3]]) if (list[0].attributes[k]) geo.setAttribute(k, new THREE.Float32BufferAttribute(list.flatMap(p => [...p.attributes[k].array]), n)); add(group, geo, mat); }
   }
-  function makeHuman() { // faces +z
+
+  // ---------- Skins: each one only dresses the shared skeleton. Size, hit areas, shoulder lights and moves are the same for all ----------
+  // Every skin has leg(thigh, shin, side), torso(g) and arms = [upper right, upper left, lower right, lower left, gloves, upper radius, lower radius]. Side -1 is the wearer's right.
+  const ball = (p, mat, x, y, z, a, b, c, n = 10) => { const m = add(p, new THREE.SphereGeometry(1, n, n - 2), mat, x, y, z); m.scale.set(a, b, c); return m; };
+  function taper(p, a, b, r0, r1, mat, n = 10) { const A = new V(...a), B = new V(...b), d = B.clone().sub(A), m = add(p, new THREE.CylinderGeometry(r1, r0, d.length(), n), mat); m.position.copy(A.add(B).multiplyScalar(.5)); m.quaternion.setFromUnitVectors(up, d.normalize()); return m; }
+  const shell = (p, mat, pts, gap = 0, deep = .74) => { const m = add(p, new THREE.LatheGeometry(pts.map(q => new THREE.Vector2(...q)), 18, gap || Math.PI, Math.PI * 2 - gap * 2), mat); m.scale.z = deep; return m; }; // round the body, open at the front by "gap"
+  function mould(m, fn) { const p = m.geometry.attributes.position, v = new V(); for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); fn(v); p.setXYZ(i, v.x, v.y, v.z); } m.geometry.computeVertexNormals(); return m; } // bend a shape smoothly
+  const tilt = (m, x = 0, y = 0, z = 0) => { m.rotation.set(x, y, z); return m; };
+  const SOLDIER = { name: 'Soldier', arms: [SHIRT, SHIRT, SHIRT, SHIRT, GEAR, .068, .054],
+    leg(l, k, s) {
+      limb(l, [0, -.02, 0], [0, -.42, .04], .092, CAMO); limb(k, [0, -.01, 0], [0, -.31, -.05], .072, CAMO); add(k, box(.12, .13, .08), GEAR, 0, 0, .06);
+      limb(k, [0, -.29, -.05], [0, -.39, -.05], .07, GEAR); add(k, box(.125, .09, .29), GEAR, 0, -.44, .01);
+      if (s < 0) { add(l, box(.07, .22, .13), GEAR, -.11, -.2, .02); add(l, box(.2, .03, .2), GEAR, 0, -.17, .02); } // thigh holster
+    },
+    torso(g) {
+      limb(g, [0, .98, 0], [0, 1.32, 0], .18, SHIRT).scale.set(1.1, 1, .8); add(g, box(.4, .07, .3), GEAR, 0, .97, 0); // body and belt
+      add(g, box(.43, .4, .33), VEST, 0, 1.24, 0);
+      for (const x of [-.14, 0, .14]) add(g, box(.12, .17, .08), POUCH, x, 1.13, .19); add(g, box(.3, .1, .05), POUCH, 0, 1.33, .18);
+      for (const s of [-1, 1]) { add(g, box(.07, .03, .36), VEST, s * .14, 1.46, 0); add(g, box(.07, .14, .16), POUCH, s * .24, 1.08, .04); }
+      add(g, box(.36, .46, .2), PACK, 0, 1.25, -.26); add(g, box(.28, .22, .08), PACK, 0, 1.13, -.39); add(g, box(.37, .03, .21), GEAR, 0, 1.36, -.26); // backpack
+      for (const s of [-1, 1]) add(g, box(.035, .47, .21), TRIM, s * .15, 1.25, -.263);
+      limb(g, [-.2, 1.42, 0], [.2, 1.42, 0], .092, SHIRT);
+      limb(g, [0, 1.45, 0], [0, 1.56, 0], .065, SHIRT);
+      add(g, new THREE.SphereGeometry(.12, 14, 12), SKIN, 0, 1.67, .01).scale.set(.9, 1.15, 1);
+      add(g, box(.19, .07, .07), GOGGLES, 0, 1.69, .1); add(g, box(.23, .025, .21), GEAR, 0, 1.69, 0);
+      add(g, new THREE.SphereGeometry(.155, 14, 8, 0, 6.3, 0, 1.6), GEAR, 0, 1.725, -.01); add(g, box(.05, .05, .05), GEAR, 0, 1.83, .12);
+      for (const s of [-1, 1]) add(g, new THREE.CylinderGeometry(.05, .05, .05, 10), GEAR, s * .125, 1.66, 0).rotation.z = Math.PI / 2; // headset
+    } };
+  const BLACK = lambert(0x16181b), COAL = gloss(0x1a1d22), STEELY = lambert(0x9aa3a8), WHITE = lambert(0xd8d8d2), INK = lambert(0x201a1a), LIPS = lambert(0xa3605a);
+  function figure(g, { skin, top, belly, hips, shoulders = top }) { // slimmer body
+    shell(g, hips, [[.02, .87], [.12, .875], [.168, .92], [.172, .98], [.15, 1.05]]); shell(g, belly, [[.151, 1.04], [.134, 1.1], [.132, 1.15], [.144, 1.22]]);
+    mould(shell(g, top, [[.144, 1.2], [.15, 1.23], [.155, 1.26], [.158, 1.29], [.16, 1.32], [.16, 1.35], [.156, 1.38], [.145, 1.41], [.09, 1.46], [.04, 1.475]]), v => { if (v.z > 0) v.z += .05 * Math.exp(-(((v.y - 1.305) / .055) ** 2)) * (v.z / .16) ** .7; });
+    limb(g, [-.19, 1.41, 0], [.19, 1.41, 0], .064, shoulders); taper(g, [0, 1.44, 0], [0, 1.58, .01], .05, .044, skin);
+  }
+  function face(g, skin, hair, iris) {
+    const head = add(g, new THREE.SphereGeometry(1, 20, 16, -Math.PI / 2), skin, 0, 1.672, .008); head.scale.set(.096, .122, .104);
+    mould(head, v => { const t = Math.max(0, -v.y); v.x *= 1 - .42 * t * t; if (v.z > 0) v.z = v.z * (1 + .12 * t) + .16 * t * t; else v.z *= 1 - .3 * t; }); // narrows to a chin
+    for (const s of [-1, 1]) { ball(g, WHITE, s * .037, 1.663, .098, .02, .014, .014, 10); ball(g, iris, s * .036, 1.663, .106, .0125, .0135, .009, 10); tilt(ball(g, INK, s * .038, 1.677, .101, .023, .004, .011, 8), 0, s * .3, s * .12); tilt(ball(g, hair, s * .039, 1.698, .099, .02, .0035, .01, 8), 0, s * .3, s * .1); }
+    ball(g, skin, 0, 1.633, .113, .007, .009, .01, 6); ball(g, LIPS, 0, 1.604, .108, .016, .0055, .008, 8);
+  }
+  function scalp(g, hair) { const m = add(g, new THREE.SphereGeometry(.118, 14, 9, 0, 6.3, 0, 1.6), hair, 0, 1.69, -.004); m.scale.set(1, 1.12, 1.06); m.rotation.x = -.5; }
+  const fringe = (g, hair, xs, y = 1.745, drop = .045) => xs.forEach(x => tilt(ball(g, hair, x, y - Math.abs(x) * .12, .1 - Math.abs(x) * .45, .026, drop, .014, 8), -.12, x * 5, x * 2.2));
+  const boot = (k, mat, sole, topY = -.24, r = .058) => { taper(k, [0, topY, -.04], [0, -.4, -.045], r, .05, mat); add(k, box(.1, .075, .25), mat, 0, -.43, .012); add(k, box(.108, .028, .27), sole, 0, -.472, .012); };
+
+  const HAIR_A = lambert(0x8a4526), NAVY = lambert(0x24384f), TEAL = lambert(0x1c2f3d), REDDISH = lambert(0xa3202a), REDLEATHER = gloss(0x9a1c26), WINE = lambert(0x5e141c), YELLOW = lambert(0xd9a92a), PALE = lambert(0xd9a68a), BROWN = lambert(0x4a2f22);
+  const BLADE = { name: 'Red Blade', arms: [NAVY, NAVY, REDLEATHER, REDLEATHER, REDLEATHER, .061, .058],
+    leg(l, k, s) {
+      const right = s < 0, main = right ? REDDISH : BLACK; ball(l, BLACK, 0, -.01, 0, .088, .08, .092);
+      taper(l, [0, 0, 0], [0, -.42, .04], .088, .062, main); if (right) { taper(l, [0, .01, 0], [0, -.11, .01], .092, .09, BLACK); taper(l, [0, -.165, .016], [0, -.19, .018], .087, .085, BLACK); add(l, box(.03, .035, .012), STEELY, -.02, -.178, .1); }
+      ball(k, main, 0, 0, 0, .063, .063, .063); taper(k, [0, 0, 0], [0, -.33, -.045], .061, .044, main); boot(k, REDLEATHER, BLACK, -.33, .05); add(k, box(.06, .05, .05), BLACK, 0, -.41, .1);
+      if (right) { for (const y of [-.24, -.3]) taper(k, [0, y, -.035], [0, y - .028, -.039], .057, .055, BLACK); add(l, box(.05, .17, .1), BLACK, -.1, -.1, .02); add(l, box(.02, .12, .07), REDLEATHER, -.128, -.09, .02); }
+      else { for (const [p, y, z] of [[l, -.14, .083], [l, -.25, .083], [l, -.36, .088], [k, -.12, .045]]) add(p, box(.016, .06, .008), WHITE, .035, y, z); add(l, new THREE.LatheGeometry([[.25, -.62], [.19, -.34], [.135, -.1], [.112, .06]].map(q => new THREE.Vector2(...q)), 7, 1.1, 2.5), WINE).scale.z = .85; add(l, new THREE.LatheGeometry([[.257, -.625], [.252, -.59]].map(q => new THREE.Vector2(...q)), 7, 1.1, 2.5), REDDISH).scale.z = .85; } // half cape
+    },
+    torso(g) {
+      figure(g, { skin: PALE, top: TEAL, belly: PALE, hips: BLACK, shoulders: NAVY }); face(g, PALE, HAIR_A, BROWN);
+      shell(g, NAVY, [[.168, 1.215], [.18, 1.29], [.181, 1.36], [.162, 1.42], [.1, 1.475]], .62, .8); shell(g, NAVY, [[.066, 1.455], [.082, 1.54]], .55, 1); shell(g, BLACK, [[.172, 1.205], [.174, 1.23]], .62, .8); // open cropped jacket, collar
+      tilt(add(g, box(.042, .37, .01), REDDISH, .02, 1.33, .152), -.1, 0, .72); tilt(add(g, box(.05, .03, .012), STEELY, .055, 1.29, .158), -.1, 0, .72); add(g, box(.024, .2, .014), YELLOW, -.108, 1.31, .118); for (const y of [1.25, 1.31, 1.37]) add(g, box(.026, .012, .016), BLACK, -.108, y, .119);
+      shell(g, BLACK, [[.178, .965], [.178, 1.015]]); add(g, box(.05, .045, .02), STEELY, 0, .99, .13); for (const [x, m] of [[-.12, REDLEATHER], [.1, BLACK], [.15, YELLOW]]) add(g, box(.05, .07, .05), m, x, .985, .115);
+      scalp(g, HAIR_A); fringe(g, HAIR_A, [-.075, -.045, -.012, .05, .078]); fringe(g, REDDISH, [.02], 1.75, .05); ball(g, HAIR_A, 0, 1.64, -.125, .05, .055, .045); ball(g, HAIR_A, .045, 1.6, -.14, .028, .05, .025);
+      for (const s of [-1, 1]) taper(g, [s * .094, 1.74, .035], [s * .088, 1.585, .05], .024, .008, HAIR_A, 7); taper(g, [-.1, 1.7, 0], [-.165, 1.8, -.03], .022, .003, REDLEATHER, 6); taper(g, [-.1, 1.69, .01], [-.14, 1.76, 0], .014, .003, WHITE, 6);
+      taper(g, [.13, .98, -.17], [-.15, 1.58, -.17], .016, .022, WINE, 8); taper(g, [-.15, 1.58, -.17], [-.217, 1.725, -.17], .013, .013, BLACK, 8); taper(g, [-.147, 1.573, -.17], [-.156, 1.592, -.17], .042, .042, STEELY, 8); for (const t of [.2, .5, .8]) taper(g, [-.15 - .067 * t, 1.58 + .145 * t, -.17], [-.155 - .067 * t, 1.592 + .145 * t, -.17], .0145, .0145, REDDISH, 8); // sword on the back
+    } };
+
+  const PINK = lambert(0xc98f97), BLUE = gloss(0x24459c), GREY = lambert(0x77858d), ROSE = lambert(0xc79a86), CORD = lambert(0xc9c02c), HAZEL = lambert(0x3a2c28);
+  const MASK = { name: 'Blue Mask', arms: [BLUE, BLUE, BLUE, BLUE, COAL, .062, .058],
+    leg(l, k, s) {
+      ball(l, BLACK, 0, -.01, 0, .09, .085, .092); taper(l, [0, -.03, 0], [0, -.42, .04], .092, .07, BLUE); taper(l, [0, -.075, .005], [0, -.1, .008], .094, .093, COAL);
+      ball(k, BLUE, 0, 0, 0, .07, .07, .07); taper(k, [0, 0, 0], [0, -.12, -.015], .07, .062, BLUE); add(k, box(.095, .13, .05), COAL, 0, -.01, .062); tilt(add(k, box(.07, .06, .03), GREY, 0, .015, .085), -.2); add(k, box(.075, .06, .045), COAL, 0, -.1, .05);
+      boot(k, COAL, BLACK, -.1, .066); taper(k, [0, -.1, -.013], [0, -.125, -.016], .069, .068, BLACK);
+      if (s < 0) { add(l, box(.05, .24, .11), COAL, -.105, -.2, .01); add(l, box(.054, .05, .115), GREY, -.105, -.12, .01); } else { add(l, box(.035, .07, .08), COAL, .095, -.26, .03); taper(l, [.12, -.02, .03], [.15, -.38, .03], .008, .012, BLACK, 6); }
+    },
+    torso(g) {
+      figure(g, { skin: BLACK, top: GREY, belly: GREY, hips: BLACK, shoulders: BLACK }); face(g, ROSE, PINK, HAZEL);
+      shell(g, COAL, [[.158, 1.03], [.142, 1.1], [.14, 1.15], [.156, 1.24], [.17, 1.32], [.168, 1.38], [.14, 1.43], [.07, 1.47]], .72, .78); shell(g, COAL, [[.055, 1.46], [.058, 1.55]], 0, 1);
+      add(g, box(.24, .022, .02), COAL, 0, 1.225, .11); for (const s of [-1, 1]) { tilt(add(g, box(.05, .028, .014), STEELY, s * .068, 1.19, .112), 0, 0, s * -.7); tilt(add(g, box(.06, .1, .03), COAL, s * .13, .97, .1), 0, 0, s * .35); tilt(add(g, box(.02, .2, .016), COAL, s * .1, 1.09, .1), 0, 0, s * -.12); taper(g, [s * .2, 1.42, 0], [s * .3, 1.545, -.01], .066, .006, BLUE, 8); taper(g, [s * .215, 1.4, 0], [s * .27, 1.45, 0], .076, .066, COAL, 8); }
+      add(g, box(.07, .03, .02), STEELY, 0, 1.005, .118); add(g, box(.05, .11, .05), COAL, -.125, 1.27, .11); add(g, box(.03, .025, .01), CORD, -.125, 1.3, .138); // buckle, radio
+      for (const i of [0, 1, 2]) { taper(g, [.075 + i * .05, 1.41 - i * .022, .09], [.075 + i * .05, 1.4 - i * .022, .185], .023, .023, COAL, 8); taper(g, [.075 + i * .05, 1.401 - i * .022, .175], [.075 + i * .05, 1.4 - i * .022, .19], .026, .026, STEELY, 8); }
+      limb(g, [.17, 1.28, .1], [.21, 1.18, .1], .006, CORD); limb(g, [.21, 1.18, .1], [.15, 1.05, .11], .006, CORD);
+      ball(g, COAL, 0, 1.606, .062, .07, .056, .066); taper(g, [0, 1.6, .11], [0, 1.592, .15], .03, .026, GREY, 8); for (const s of [-1, 1]) { taper(g, [s * .04, 1.598, .1], [s * .078, 1.585, .132], .026, .026, COAL, 8); taper(g, [s * .072, 1.587, .127], [s * .082, 1.584, .136], .028, .02, GREY, 8); } // breathing mask
+      limb(g, [-.06, 1.57, .06], [-.13, 1.5, .07], .016, BLACK); limb(g, [-.13, 1.5, .07], [-.2, 1.47, -.02], .016, BLACK);
+      scalp(g, PINK); fringe(g, PINK, [-.08, -.05, .055, .08], 1.735, .035); ball(g, PINK, 0, 1.63, -.055, .108, .115, .072); for (const s of [-1, 1]) ball(g, PINK, s * .092, 1.63, .012, .03, .115, .062); // bob
+      taper(g, [0, 1.745, -.005], [0, 1.785, -.007], .126, .13, STEELY, 16); taper(g, [0, 1.757, -.005], [0, 1.77, -.005], .131, .132, BLACK, 16); taper(g, [0, 1.785, -.007], [0, 1.835, -.015], .13, .152, BLACK, 16); ball(g, BLACK, 0, 1.835, -.015, .152, .03, .152, 14);
+      tilt(add(g, new THREE.CylinderGeometry(.128, .128, .012, 14, 1, false, -Math.PI / 2, Math.PI), COAL, 0, 1.742, .042), .28); add(g, box(.04, .035, .012), STEELY, 0, 1.808, .137); // peaked cap
+    } };
+
+  const BLONDE = lambert(0xc79a55), CLOTH = lambert(0xb9bab6), MAROON = lambert(0x5c1a22), DARKMAROON = lambert(0x3f1319), TAN = lambert(0xcf9c80), ORANGE = lambert(0xd0561f), SLATE = lambert(0x4c5257), GREENISH = lambert(0x3c4a48);
+  const SCOUT = { name: 'Blonde Scout', arms: [TAN, TAN, BLACK, BLACK, BLACK, .055, .05],
+    leg(l, k, s) {
+      ball(l, MAROON, 0, -.01, 0, .098, .09, .1); taper(l, [0, 0, 0], [0, -.42, .04], .1, .088, MAROON); ball(k, MAROON, 0, 0, 0, .088, .08, .088); taper(k, [0, 0, 0], [0, -.27, -.035], .088, .078, MAROON); ball(k, MAROON, 0, -.265, -.035, .08, .04, .08); add(k, box(.1, .1, .03), DARKMAROON, 0, -.03, .075);
+      boot(k, BLACK, SLATE, -.27, .064); add(l, box(.035, .15, .12), DARKMAROON, s * .092, -.25, .025); // cargo pocket
+      if (s < 0) { taper(l, [0, -.12, .01], [0, -.145, .013], .104, .103, BLACK); add(l, box(.05, .17, .1), BLACK, -.118, -.13, .03); }
+    },
+    torso(g) {
+      figure(g, { skin: TAN, top: CLOTH, belly: TAN, hips: MAROON, shoulders: TAN }); face(g, TAN, BLONDE, GREENISH);
+      shell(g, BLACK, [[.151, 1.2], [.156, 1.228]], 0, .78); shell(g, TAN, [[.147, 1.408], [.092, 1.462], [.042, 1.478]], 0, .77);
+      for (const s of [-1, 1]) { tilt(add(g, box(.036, .17, .014), BLACK, s * .09, 1.375, .108), -.28); add(g, box(.036, .014, .19), BLACK, s * .09, 1.468, 0); tilt(add(g, box(.036, .24, .014), BLACK, s * .085, 1.36, -.115), .1); add(g, box(.03, .024, .02), STEELY, s * .09, 1.35, .125); }
+      shell(g, BLACK, [[.18, .965], [.18, 1.02]]); add(g, box(.05, .05, .02), STEELY, -.02, .993, .132); for (const x of [-.13, -.075]) add(g, box(.05, .075, .045), BLACK, x, .975, .125);
+      tilt(add(g, box(.15, .17, .085), SLATE, .16, .95, .105), 0, .5, -.12); for (const i of [0, 1, 2]) tilt(add(g, box(.03, .075, .02), ORANGE, .135 + i * .034, .975 - i * .006, .162 - i * .018), 0, .5, -.12); // big hip pouch
+      shell(g, DARKMAROON, [[.262, .74], [.226, .86], [.184, .985]], 1.15, .82); shell(g, MAROON, [[.246, .82], [.21, .91], [.187, 1.0]], 1.35, .82); for (const s of [-1, 1]) tilt(add(g, box(.075, .3, .02), MAROON, s * .235, .84, -.03), 0, s * 1.2, s * .2); // jacket tied round the waist
+      scalp(g, BLONDE); fringe(g, BLONDE, [-.08, -.055, -.028, .028, .055, .08], 1.75, .046); ball(g, BLONDE, 0, 1.585, -.075, .1, .16, .055); for (const s of [-1, 1]) { taper(g, [s * .092, 1.74, .035], [s * .1, 1.49, .062], .028, .009, BLONDE, 7); taper(g, [s * .07, 1.78, 0], [s * .1, 1.85, -.015], .02, .005, BLACK, 6); add(g, box(.03, .02, .05), BLACK, s * .078, 1.785, .01); }
+    },
+    more(arms) { taper(arms, [.268, -.1, .13], [.264, -.13, .175], .062, .062, BLACK); taper(arms, [-.292, -.08, .06], [-.302, -.12, .09], .06, .06, BLACK); } };
+  const SKINS = [SOLDIER, BLADE, MASK, SCOUT];
+
+  function makeHuman(skin = SOLDIER) { // faces +z
     // root stays on the ground; body moves up and down; trunk leans from the waist; g holds everything above it
     const root = new THREE.Group(), body = new THREE.Group(), trunk = new THREE.Group(), g = new THREE.Group(), knees = [];
     root.rotation.order = 'YXZ'; root.add(body); body.add(trunk); trunk.position.y = .92; trunk.add(g); g.position.y = -.92;
     const legs = [-1, 1].map(s => {
       const l = new THREE.Group(), k = new THREE.Group(); l.position.set(s * .11, .92, 0); l.rotation.z = s * .07; k.position.set(0, -.43, .04); l.add(k); knees.push(k); body.add(l);
-      limb(l, [0, -.02, 0], [0, -.42, .04], .092, CAMO); limb(k, [0, -.01, 0], [0, -.31, -.05], .072, CAMO); add(k, box(.12, .13, .08), GEAR, 0, 0, .06);
-      limb(k, [0, -.29, -.05], [0, -.39, -.05], .07, GEAR); add(k, box(.125, .09, .29), GEAR, 0, -.44, .01); return l;
+      skin.leg(l, k, s); return l;
     });
-    add(legs[0], box(.07, .22, .13), GEAR, -.11, -.2, .02); add(legs[0], box(.2, .03, .2), GEAR, 0, -.17, .02);       // thigh holster
-    limb(g, [0, .98, 0], [0, 1.32, 0], .18, SHIRT).scale.set(1.1, 1, .8); add(g, box(.4, .07, .3), GEAR, 0, .97, 0); // body and belt
-    add(g, box(.43, .4, .33), VEST, 0, 1.24, 0);
-    for (const x of [-.14, 0, .14]) add(g, box(.12, .17, .08), POUCH, x, 1.13, .19); add(g, box(.3, .1, .05), POUCH, 0, 1.33, .18);
-    for (const s of [-1, 1]) { add(g, box(.07, .03, .36), VEST, s * .14, 1.46, 0); add(g, box(.07, .14, .16), POUCH, s * .24, 1.08, .04); }
-    add(g, box(.36, .46, .2), PACK, 0, 1.25, -.26); add(g, box(.28, .22, .08), PACK, 0, 1.13, -.39); add(g, box(.37, .03, .21), GEAR, 0, 1.36, -.26); // backpack
-    for (const s of [-1, 1]) add(g, box(.035, .47, .21), TRIM, s * .15, 1.25, -.263);
-    limb(g, [-.2, 1.42, 0], [.2, 1.42, 0], .092, SHIRT);
-    limb(g, [0, 1.45, 0], [0, 1.56, 0], .065, SHIRT);
-    add(g, new THREE.SphereGeometry(.12, 14, 12), SKIN, 0, 1.67, .01).scale.set(.9, 1.15, 1);
-    add(g, box(.19, .07, .07), GOGGLES, 0, 1.69, .1); add(g, box(.23, .025, .21), GEAR, 0, 1.69, 0);
-    add(g, new THREE.SphereGeometry(.155, 14, 8, 0, 6.3, 0, 1.6), GEAR, 0, 1.725, -.01); add(g, box(.05, .05, .05), GEAR, 0, 1.83, .12);
-    for (const s of [-1, 1]) add(g, new THREE.CylinderGeometry(.05, .05, .05, 10), GEAR, s * .125, 1.66, 0).rotation.z = Math.PI / 2; // headset
+    skin.torso(g); const [upR, upL, lowR, lowL, glove, r1, r2] = skin.arms;
     const arms = new THREE.Group(); arms.position.y = 1.42; g.add(arms);
-    limb(arms, [-.27, 0, 0], [-.33, -.22, .16], .068, SHIRT); limb(arms, [-.33, -.22, .16], [-.12, -.12, .34], .054, SHIRT);
-    limb(arms, [.27, 0, 0], [.26, -.2, .28], .068, SHIRT); limb(arms, [.26, -.2, .28], [-.04, -.1, .58], .054, SHIRT);
-    add(arms, new THREE.SphereGeometry(.052, 8, 6), GEAR, -.1, -.1, .36); add(arms, new THREE.SphereGeometry(.052, 8, 6), GEAR, -.06, -.1, .6);
+    limb(arms, [-.27, 0, 0], [-.33, -.22, .16], r1, upR); limb(arms, [-.33, -.22, .16], [-.12, -.12, .34], r2, lowR);
+    limb(arms, [.27, 0, 0], [.26, -.2, .28], r1, upL); limb(arms, [.26, -.2, .28], [-.04, -.1, .58], r2, lowL);
+    add(arms, new THREE.SphereGeometry(.052, 8, 6), glove, -.1, -.1, .36); add(arms, new THREE.SphereGeometry(.052, 8, 6), glove, -.06, -.1, .6); skin.more?.(arms);
     add(arms, box(.05, .1, .62), GEAR, -.09, -.03, .36); add(arms, new THREE.CylinderGeometry(.014, .014, .6, 8), GEAR, -.09, -.01, .95).rotation.x = Math.PI / 2;
     add(arms, new THREE.CylinderGeometry(.028, .028, .26, 8), GEAR, -.09, .065, .38).rotation.x = Math.PI / 2;
     const lights = new THREE.Group(), glows = []; g.add(lights);
@@ -493,7 +590,7 @@ function boot() {
 
   function start(from = {}) {
     releaseAll(); Object.assign(me, { yaw: 0, pitch: 0, hp: 100, ammo: MAG, kills: 0, cool: 0, load: 0, ads: false, zoom: 0, kick: 0, hurtAt: 9, bob: 0, clacks: [], vy: 0, grounded: true, dash: 0, dashWait: 0, duck: 0 }, from); me.vel.set(0, 0, 0); me.pos.set(from.x ?? 4, from.y ?? 0, from.z ?? 31);
-    while (enemies.length < ENEMIES) { const e = makeHuman(); scene.add(e.g); enemies.push(e); }
+    while (enemies.length < ENEMIES) { const e = makeHuman(SKINS[enemies.length % SKINS.length]); scene.add(e.g); enemies.push(e); }
     enemies.forEach(spawn); shown = ''; playing = true; $('menu').hidden = true; $('hud').hidden = false;
   }
   function gameOver() {
